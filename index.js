@@ -26,6 +26,12 @@ const MAX_BODY_BYTES = 64 * 1024
 const MAX_SESSION_ID_LENGTH = 512
 const QUOTA_CODE_RE = /(^|_)QUOTA($|_)|RATE[_-]?LIMIT|USAGE[_-]?LIMIT|TOO[_-]?MANY[_-]?REQUESTS|HTTP[_-]?429/
 
+// Host services this plugin needs. Declaring them makes the Loader wait for
+// every service on a cold start; using only `ctx.get()` without `inject`
+// ran `apply` before `webServer` existed on the first load after a restart,
+// so the plugin's HTTP routes were never registered (404 from the client).
+export const inject = ['webServer', 'settings', 'credentials', 'schedule']
+
 class HttpError extends Error {
   constructor(statusCode, message) {
     super(message)

@@ -69,6 +69,7 @@ DeepSeek Harness（DSH）会话界面插件。它在输入框下方加一个「�
 ## 开发
 
 - `index.js`：Host 半边——额度读取、Schedule 管理、HTTP 路由、`agent/pre-step` 判定。纯 Node 内置模块，无外部依赖。
+- Host 半边声明 `inject = ['webServer', 'settings', 'credentials', 'schedule']`：Loader 会等这些服务就绪后才激活插件。没有它时，冷启动（例如重启 DSH 后第一次加载）`apply` 可能早于 `webServer` 存在，导致 HTTP 路由漏注册、界面拿到 404。
 - `client.js`：浏览器半边——通过 `window.__ModuleLoader__.load` 注册 `conversation.composer.dock` 槽位里的 React 组件，不依赖 React 之外的库。
 - `cordis.patch.yml`：bundle 补丁，插入 `auto-continue-quota` 行。
 - `locale/*.json`、`icon.svg`：插件管理器的名称、说明与图标。
