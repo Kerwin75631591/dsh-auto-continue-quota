@@ -60,6 +60,53 @@ function configField(source, key) {
 }
 
 /**
+ * Find the live OpenCode Go configuration.
+ *
+ * DSH 0.3 exposes plugin values through the `settings` service's descriptor
+ * list; the descriptor namespace is `opencode-go` and its `value` carries the
+ * account rows and gateway URL. The `config` service is not mounted in every
+ * Host composition (the packaged Desktop profile is one such case), so keep
+ * it only as a compatibility fallback.
+ */
+function opencodeGoSettings(ctx) {
+  const settingsService = getService(ctx, 'settings')
+  if (settingsService && typeof settingsService.describe === 'function') {
+    try {
+      const descriptors = settingsService.describe({ redactSecrets: true })
+      if (Array.isArray(descriptors)) {
+        const exact = descriptors.find(item => String(item?.ns ?? '') === 'opencode-go')
+        const named = descriptors.find(item => /opencode[-_]?go/i.test(String(item?.ns ?? ''))
+          && Array.isArray(item?.value?.accounts))
+        const value = (exact && exact.value) || (named && named.value)
+        if (value && typeof value === 'object') {
+          return {
+            accounts: value.accounts,
+            apiKeyEnv: value.apiKeyEnv,
+            baseURL: value.baseURL,
+          }
+        }
+      }
+    } catch {
+      // Fall through to the config service.
+    }
+  }
+  try {
+    const configService = getService(ctx, 'config')
+    const synced = configService?.resolveConfigByPackage?.('dsh-opencode-go')
+    if (synced && typeof synced === 'object') {
+      return {
+        accounts: configField(synced, 'accounts'),
+        apiKeyEnv: configField(synced, 'apiKeyEnv'),
+        baseURL: configField(synced, 'baseURL'),
+      }
+    }
+  } catch {
+    // No readable OpenCode Go configuration in this Host.
+  }
+  return undefined
+}
+
+/**
  * Compute the earliest upcoming reset among the three OpenCode Go usage
  * windows. Past reset instants are ignored (they describe an older snapshot).
  */
@@ -92,11 +139,17 @@ function failureCode(failure) {
 /**
  * Last closed turn of the session. At pre-step time the current turn is
  * already open and has no turn/end yet, so this is the prior finished turn.
+ *
+ * `Session` has no public `events` array in DSH 0.3; the supported snapshot
+ * reader is the async `readEvents()` method (with the synchronous
+ * `snapshotEvents()` kept as a compatibility fallback).
  */
-function lastTurnEnd(session) {
+async function lastTurnEnd(session) {
   let events
   try {
-    events = session?.events
+    if (typeof session?.readEvents === 'function') events = await session.readEvents()
+    else if (typeof session?.snapshotEvents === 'function') events = session.snapshotEvents()
+    else return undefined
   } catch {
     return undefined
   }
@@ -108,8 +161,8 @@ function lastTurnEnd(session) {
   return undefined
 }
 
-function quotaTerminationOf(session) {
-  const event = lastTurnEnd(session)
+async function quotaTerminationOf(session) {
+  const event = await lastTurnEnd(session)
   const reason = event?.data?.reason
   if (!reason || reason.kind !== 'error') return { quota: false }
   if (!isQuotaFailure(reason.error)) return { quota: false }
@@ -213,16 +266,10 @@ export function apply(ctx, options = {}) {
    * supplies the credential reference.
    */
   async function readQuota() {
-    const configService = getService(ctx, 'config')
-    let goConfig
-    try {
-      goConfig = configService?.resolveConfigByPackage?.('dsh-opencode-go')
-    } catch {
-      goConfig = undefined
-    }
+    const goConfig = opencodeGoSettings(ctx)
     const candidates = []
     if (typeof options?.apiKeyEnv === 'string' && options.apiKeyEnv.trim()) candidates.push(options.apiKeyEnv.trim())
-    const accounts = configField(goConfig, 'accounts')
+    const accounts = goConfig?.accounts
     if (Array.isArray(accounts)) {
       for (const account of accounts) {
         if (account && account.enabled !== false && typeof account.apiKeyEnv === 'string' && account.apiKeyEnv) {
@@ -230,7 +277,7 @@ export function apply(ctx, options = {}) {
         }
       }
     }
-    const configuredEnv = configField(goConfig, 'apiKeyEnv')
+    const configuredEnv = goConfig?.apiKeyEnv
     if (typeof configuredEnv === 'string' && configuredEnv) candidates.push(configuredEnv)
     const uniqueCandidates = [...new Set(candidates)]
     if (uniqueCandidates.length === 0) {
@@ -258,7 +305,7 @@ export function apply(ctx, options = {}) {
         + (lastError && lastError.message ? `（${String(lastError.message).slice(0, 160)}）` : '')
         + '。请确认 OpenCode Go 账号已配置。')
     }
-    const rawBaseURL = configField(goConfig, 'baseURL')
+    const rawBaseURL = goConfig?.baseURL
     const baseURL = (typeof rawBaseURL === 'string' && rawBaseURL.trim() ? rawBaseURL.trim() : DEFAULT_BASE_URL).replace(/\/+$/, '')
     let response
     try {
@@ -413,28 +460,46 @@ export function apply(ctx, options = {}) {
       const claimed = payload.messages
       const ours = claimed.filter(isOurScheduledMessage)
       if (ours.length === 0) return decision
-      const verdict = quotaTerminationOf(payload.agent?.session)
+      const verdict = await quotaTerminationOf(payload.agent?.session)
       if (verdict.quota) {
         const ids = new Set(ours.map(message => message.id).filter(id => id !== undefined))
         const text = continueText(verdict.code)
-        return {
+        let touched = false
+        const messages = decision.messages.map(message => {
+          const mine = ours.includes(message) || (message && ids.has(message.id))
+          if (!mine) return message
+          touched = true
+          return { ...message, content: [{ type: 'text', text }] }
+        })
+        if (touched) return {
           ...decision,
-          messages: decision.messages.map(message => {
-            const mine = ours.includes(message) || (message && ids.has(message.id))
-            return mine ? { ...message, content: [{ type: 'text', text }] } : message
-          }),
+          messages,
         }
       }
-      const remaining = claimed.filter(message => !isOurScheduledMessage(message))
-      if (remaining.length === 0) return { kind: 'enter', messages: [] }
-      const ids = new Set(ours.map(message => message.id).filter(id => id !== undefined))
-      return {
-        ...decision,
-        messages: decision.messages.filter(message => !(message && ids.has(message.id))),
-      }
+      return dropOurReminder(claimed, decision, ours)
     } catch (error) {
       logger.warn?.(`[auto-continue-quota] pre-step check failed: ${String(error?.message ?? error)}`)
+      // Fail closed: if the check failed, never let the raw marked reminder
+      // reach the model; drop it instead.
+      try {
+        if (decision?.kind === 'enter' && payload && Array.isArray(payload.messages)) {
+          const ours = payload.messages.filter(isOurScheduledMessage)
+          if (ours.length > 0) return dropOurReminder(payload.messages, decision, ours)
+        }
+      } catch {
+        // Fall through to the downstream decision.
+      }
       return decision
+    }
+  }
+
+  function dropOurReminder(claimed, decision, ours) {
+    const remaining = claimed.filter(message => !isOurScheduledMessage(message))
+    if (remaining.length === 0) return { kind: 'enter', messages: [] }
+    const ids = new Set(ours.map(message => message.id).filter(id => id !== undefined))
+    return {
+      ...decision,
+      messages: decision.messages.filter(message => !(ours.includes(message) || (message && ids.has(message.id)))),
     }
   }
 

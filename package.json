@@ -21,7 +21,7 @@
     "auto-continue"
   ],
   "scripts": {
-    "test": "node test/smoke.test.mjs"
+    "test": "node test/smoke.test.mjs && node test/client.test.mjs"
   },
   "exports": {
     ".": "./index.js",

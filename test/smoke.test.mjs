@@ -9,6 +9,11 @@ function check(name, callback) {
   passes += 1
   console.log(`ok ${passes} - ${name}`)
 }
+async function checkAsync(name, callback) {
+  await callback()
+  passes += 1
+  console.log(`ok ${passes} - ${name}`)
+}
 
 // ---------------------------------------------------------------------------
 // Pure logic
@@ -41,14 +46,27 @@ check('isQuotaFailure recognises quota-shaped failures only', () => {
   assert.equal(__internals.isQuotaFailure({ code: 'INVALID_REQUEST' }), false)
   assert.equal(__internals.isQuotaFailure(undefined), false)
 })
-check('lastTurnEnd reads only the last closed turn', () => {
+await checkAsync('lastTurnEnd reads only the last closed turn through readEvents()', async () => {
   const completed = { type: 'turn/end', data: { reason: { kind: 'completed' } } }
   const quota = { type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'QUOTA' } } } }
-  const session = { events: [quota, completed, { type: 'turn/start', data: {} }] }
-  assert.equal(__internals.lastTurnEnd(session), completed)
-  assert.deepEqual(__internals.quotaTerminationOf(session), { quota: false })
-  assert.deepEqual(__internals.quotaTerminationOf({ events: [completed, quota] }), { quota: true, code: 'QUOTA' })
-  assert.deepEqual(__internals.quotaTerminationOf({ events: [{ type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'AUTH' } } } }] }), { quota: false })
+  // A real DSH 0.3 Session has no public `events` array, only readEvents().
+  const session = { readEvents: async () => [quota, completed, { type: 'turn/start', data: {} }] }
+  assert.equal(await __internals.lastTurnEnd(session), completed)
+  assert.deepEqual(await __internals.quotaTerminationOf(session), { quota: false })
+  assert.deepEqual(
+    await __internals.quotaTerminationOf({ readEvents: async () => [completed, quota] }),
+    { quota: true, code: 'QUOTA' },
+  )
+  assert.deepEqual(
+    await __internals.quotaTerminationOf({
+      readEvents: async () => [{ type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'AUTH' } } } }],
+    }),
+    { quota: false },
+  )
+  // A legacy/undocumented `.events` property must not be required.
+  assert.equal(await __internals.lastTurnEnd({ events: [completed] }), undefined)
+  // Falling back to snapshotEvents (if a host only exposes that) still works.
+  assert.equal(await __internals.lastTurnEnd({ snapshotEvents: () => [completed] }), completed)
 })
 check('isOurScheduledMessage only recognises our scheduled reminder', () => {
   const ours = {
@@ -137,14 +155,19 @@ function makeFakeCtx(usage) {
       return env === ENV ? { value: 'test-key', source: 'test' } : undefined
     },
   }
-  services.config = {
-    resolveConfigByPackage(packageName) {
-      if (packageName !== 'dsh-opencode-go') return undefined
-      return {
-        accounts: { get: () => [{ id: 'a', name: 'test', apiKeyEnv: ENV, enabled: true }] },
-        apiKeyEnv: { get: () => ENV },
-        baseURL: { get: () => 'https://quota.test.invalid/inference/go/v1/' },
-      }
+  // The packaged Desktop Host provides live plugin values via `settings`,
+  // not via the (unmounted) `config` service. The fake mirrors that shape.
+  services.settings = {
+    describe() {
+      return [{
+        ns: 'opencode-go',
+        value: {
+          enabled: true,
+          apiKeyEnv: ENV,
+          baseURL: 'https://quota.test.invalid/inference/go/v1/',
+          accounts: [{ id: 'a', name: 'test', apiKeyEnv: ENV, enabled: true }],
+        },
+      }]
     },
   }
   const ctx = {
@@ -234,13 +257,14 @@ const harness = makeFakeCtx(usage)
   const runtimeContext = { id: 'ctx-1', role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'runtime context' }] }
   const next = async () => ({ kind: 'enter', messages: [scheduledMessage, runtimeContext] })
 
-  const completedSession = { events: [{ type: 'turn/end', data: { reason: { kind: 'completed' } } }] }
+  const sessionOf = events => ({ readEvents: async () => events })
+  const completedSession = sessionOf([{ type: 'turn/end', data: { reason: { kind: 'completed' } } }])
   const skipped = await harness.preStep({ agent: { session: completedSession }, messages: [scheduledMessage], turn: 2, step: 1 }, next)
   assert.deepEqual(skipped, { kind: 'enter', messages: [] }, 'no model input when the prior turn was not quota-terminated')
   console.log('ok - reminder is dropped without a model call when last turn was completed')
   passes += 1
 
-  const quotaSession = { events: [{ type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'QUOTA' } } } }] }
+  const quotaSession = sessionOf([{ type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'QUOTA' } } } }])
   const continued = await harness.preStep({ agent: { session: quotaSession }, messages: [scheduledMessage], turn: 2, step: 1 }, next)
   assert.equal(continued.kind, 'enter')
   assert.equal(continued.messages.length, 2)
@@ -263,10 +287,16 @@ const harness = makeFakeCtx(usage)
   console.log('ok - filtering removes only our reminder, preserving other messages and context')
   passes += 1
 
-  const authFailure = { events: [{ type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'AUTH' } } } }] }
+  const authFailure = sessionOf([{ type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'AUTH' } } } }])
   const authSkipped = await harness.preStep({ agent: { session: authFailure }, messages: [scheduledMessage], turn: 4, step: 1 }, next)
   assert.deepEqual(authSkipped, { kind: 'enter', messages: [] })
   console.log('ok - non-quota terminal errors are not continued')
+  passes += 1
+
+  const unreadableSession = { readEvents: async () => { throw new Error('snapshot unavailable') } }
+  const unreadable = await harness.preStep({ agent: { session: unreadableSession }, messages: [scheduledMessage], turn: 5, step: 1 }, next)
+  assert.deepEqual(unreadable, { kind: 'enter', messages: [] }, 'fail closed when the turn snapshot cannot be read')
+  console.log('ok - unreadable session history fails closed (drops the reminder)')
   passes += 1
 
   // --- disable deletes our active tasks -------------------------------------

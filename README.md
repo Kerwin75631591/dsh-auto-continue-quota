@@ -72,7 +72,18 @@ DeepSeek Harness（DSH）会话界面插件。它在输入框下方加一个「�
 - `cordis.patch.yml`：bundle 补丁，插入 `auto-continue-quota` 行。
 - `locale/*.json`、`icon.svg`：插件管理器的名称、说明与图标。
 
-测试见 `test/`（用假的 Host 上下文跑通开关、任务生成、额度窗口选择、限额判定和提醒改写/丢弃）；Markdown 的说明以安装版 DSH 0.3.0-rc.4 的 `Schedule` / `agent/pre-step` 接口为准。
+测试（Node 22+，无额外依赖）：
+
+```sh
+npm test
+# 或分别运行
+node test/smoke.test.mjs   # 14 项：Host 逻辑与路由处理器
+node test/client.test.mjs  # 7 项：输入框开关组件状态机
+```
+
+- `test/smoke.test.mjs` 用模拟的 Host 上下文跑通额度读取、Schedule 创建/幂等/删除、HTTP 处理器、`agent/pre-step` 的保留/丢弃/改写，并专门使用 DSH 0.3 真实的 `Session.readEvents()` 形态（不再假设存在 `session.events`）。
+- `test/client.test.mjs` 用轻量 hooks 渲染器加载真实 `client.js`，验证：挂载后请求 `state`、点击开启发 `toggle` 并显示下次检查时间、再点关闭、失败保持原状态并显示错误、重试清除错误、非 JSON 响应提示、卸载清理监听。
+- DSH 0.3.x 的 `settings.describe({ redactSecrets: true })` 是本插件读取 `opencode-go` 账号列表的方式；`config.resolveConfigByPackage()` 在 Desktop 组合里不可用，仅保留为兼容回退。
 
 ## License
 
