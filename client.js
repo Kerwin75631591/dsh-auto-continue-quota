@@ -1,6 +1,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-auto-continue-quota',
   factory(require) {
+    // HMR probe: touched after request tracing was enabled.
     const React = require('react')
     const h = React.createElement
     const { useCallback, useEffect, useState } = React
@@ -128,16 +129,32 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId])
 
-      // While a task is armed, poll lightly so the switch turns itself off
-      // after the one-shot task has fired and ended.
+      // Read once more without flipping the loading state, used by the Retry
+      // control and by the light poll below.
+      const reload = useCallback(async () => {
+        try {
+          const state = await readState(sessionId)
+          setEnabled(state.enabled === true)
+          setTask(state.task ?? null)
+          setError('')
+        } catch (failure) {
+          setError(errorMessage(failure))
+        }
+      }, [sessionId])
+
+      // Poll lightly even while disabled: it lets the switch turn itself off
+      // after a one-shot task has fired, and lets a stale error clear once the
+      // Host is healthy again (for example after a Host-side reload).
       useEffect(() => {
-        if (!enabled) return undefined
+        if (loading) return undefined
         let cancelled = false
         const refresh = () => {
+          if (busy) return
           readState(sessionId).then(state => {
             if (cancelled) return
             setEnabled(state.enabled === true)
             setTask(state.task ?? null)
+            setError('')
           }, () => {
             // A transient poll failure does not replace the current state.
           })
@@ -155,7 +172,7 @@ window.__ModuleLoader__.load({
           window.removeEventListener('focus', onFocus)
           document.removeEventListener('visibilitychange', onVisibility)
         }
-      }, [enabled, sessionId])
+      }, [enabled, sessionId, loading, busy])
 
       const toggle = useCallback(async () => {
         if (busy || loading) return
@@ -221,6 +238,20 @@ window.__ModuleLoader__.load({
         ),
         h('span', { 'data-auto-continue-quota': 'status', title: tooltipForStatus(TOOLTIP, statusText) }, statusText),
         error ? h('span', { role: 'alert', 'data-auto-continue-quota': 'error', style: { color: 'var(--dsw-alias-state-error-primary)' } }, error) : null,
+        error ? h('button', {
+          type: 'button',
+          'data-auto-continue-quota': 'retry',
+          onClick: reload,
+          style: {
+            border: '0',
+            padding: '0',
+            background: 'transparent',
+            color: 'var(--dsw-alias-link)',
+            font: 'inherit',
+            textDecoration: 'underline',
+            cursor: 'pointer',
+          },
+        }, '重试') : null,
       )
     }
 

@@ -284,7 +284,13 @@ const broken = runtime.mount(registered.component, { sessionId: 'session-ui-brok
 await settle()
 assert.match(textOf(errorOf(broken.tree)), /接口响应格式异常（HTTP 401）/)
 assert.equal(buttonOf(broken.tree).props.disabled, false)
+globalThis.fetch = async () => jsonResponse(200, { ok: true, enabled: false, task: null })
+const retryOf = tree => walk(tree, node => node.props?.['data-auto-continue-quota'] === 'retry')[0]
+await retryOf(broken.tree).props.onClick()
+await settle()
+assert.equal(errorOf(broken.tree), undefined)
+assert.match(textOf(statusOf(broken.tree)), /开启后，将在最近的额度重置时间/)
 broken.unmount()
-ok('non-JSON state responses surface a useful error and do not wedge the switch')
+ok('non-JSON state responses show an error; Retry re-reads state and clears it')
 
 console.log(`\n${passes} client checks passed`)
