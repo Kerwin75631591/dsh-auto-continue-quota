@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Auto-continue after quota reset",
+    "description": "Adds an Auto-continue execution switch below the composer. It schedules one check for the current session at the earliest upcoming reset among the five-hour, weekly and monthly OpenCode Go quota windows and continues the original task only when the previous turn ended because of a quota or rate-limit failure."
+  }
+}
