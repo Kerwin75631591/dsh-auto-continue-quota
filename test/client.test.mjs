@@ -162,7 +162,7 @@ let registered = null
 const slotsCtx = {
   slots: {
     inject(name, callback) {
-      assert.equal(name, 'conversation.composer.dock')
+      assert.equal(name, 'conversation.input.right')
       callback()
     },
     register(options, component) {
@@ -178,7 +178,7 @@ const moduleApi = definition.factory(requireId => {
 })
 assert.deepEqual(moduleApi.inject, ['slots'])
 moduleApi.apply(slotsCtx)
-assert.deepEqual(registered.options, { name: 'conversation.composer.dock', id: 'auto-continue-quota', order: 60 })
+assert.deepEqual(registered.options, { name: 'conversation.input.right', id: 'auto-continue-quota', order: 900 })
 assert.equal(typeof registered.component, 'function')
 
 let server = { enabled: false, task: null }
@@ -221,8 +221,6 @@ const settle = async () => {
 let passes = 0
 function ok(name) { passes += 1; console.log(`ok ${passes} - ${name}`) }
 const buttonOf = tree => walk(tree, node => node.type === 'button')[0]
-const statusOf = tree => walk(tree, node => node.props?.['data-auto-continue-quota'] === 'status')[0]
-const errorOf = tree => walk(tree, node => node.props?.role === 'alert')[0]
 
 const app = runtime.mount(registered.component, { sessionId: 'session-ui-test' })
 await settle()
@@ -233,8 +231,8 @@ assert.equal(buttonOf(app.tree).props.role, 'switch')
 assert.equal(buttonOf(app.tree).props['aria-checked'], false)
 assert.equal(buttonOf(app.tree).props.disabled, false)
 assert.match(textOf(buttonOf(app.tree)), /自动延续执行/)
-assert.match(textOf(statusOf(app.tree)), /开启后，将在最近的额度重置时间/)
-assert.equal(errorOf(app.tree), undefined)
+assert.match(buttonOf(app.tree).props.title, /点击开启/)
+assert.equal(buttonOf(app.tree).props['data-error'], undefined)
 ok('mount reads state and renders the requested switch label')
 
 await buttonOf(app.tree).props.onClick()
@@ -245,8 +243,8 @@ assert.equal(fetchCalls[1].init.method, 'POST')
 assert.equal(fetchCalls[1].init.headers['Content-Type'], 'application/json')
 assert.deepEqual(JSON.parse(fetchCalls[1].init.body), { sessionId: 'session-ui-test', enabled: true })
 assert.equal(buttonOf(app.tree).props['aria-checked'], true)
-assert.match(textOf(statusOf(app.tree)), /已开启 · 下次检查/)
-assert.match(textOf(statusOf(app.tree)), /5 小时窗口重置后/)
+assert.match(buttonOf(app.tree).props.title, /已开启，下次检查/)
+assert.match(buttonOf(app.tree).props.title, /5 小时窗口重置后/)
 assert.equal(buttonOf(app.tree).props.disabled, false)
 ok('clicking on posts the session toggle and shows the scheduled check time')
 
@@ -255,7 +253,7 @@ await settle()
 assert.equal(fetchCalls.length, 3)
 assert.deepEqual(JSON.parse(fetchCalls[2].init.body), { sessionId: 'session-ui-test', enabled: false })
 assert.equal(buttonOf(app.tree).props['aria-checked'], false)
-assert.match(textOf(statusOf(app.tree)), /开启后，将在最近的额度重置时间/)
+assert.match(buttonOf(app.tree).props.title, /点击开启/)
 ok('clicking again turns the switch off and removes the task')
 
 failNextToggle = { status: 500, message: '模拟失败：额度接口不可用' }
@@ -264,13 +262,14 @@ await settle()
 assert.equal(buttonOf(app.tree).props['aria-checked'], false)
 assert.equal(buttonOf(app.tree).props.disabled, false)
 assert.equal(buttonOf(app.tree).props['aria-busy'], false)
-assert.match(textOf(errorOf(app.tree)), /模拟失败：额度接口不可用/)
-ok('a failed toggle leaves the previous state intact and shows the error')
+assert.equal(buttonOf(app.tree).props['data-error'], 'true')
+assert.match(buttonOf(app.tree).props.title, /模拟失败：额度接口不可用/)
+ok('a failed toggle leaves the previous state intact and exposes the error in the tooltip')
 
 await buttonOf(app.tree).props.onClick()
 await settle()
 assert.equal(buttonOf(app.tree).props['aria-checked'], true)
-assert.equal(errorOf(app.tree), undefined)
+assert.equal(buttonOf(app.tree).props['data-error'], undefined)
 ok('retrying after an error succeeds and clears the error')
 
 app.unmount()
@@ -282,15 +281,14 @@ ok('unmounting removes the focus listener and stops the poll effect')
 globalThis.fetch = async () => new Response('unauthorized', { status: 401 })
 const broken = runtime.mount(registered.component, { sessionId: 'session-ui-broken' })
 await settle()
-assert.match(textOf(errorOf(broken.tree)), /接口响应格式异常（HTTP 401）/)
+assert.match(buttonOf(broken.tree).props.title, /接口响应格式异常（HTTP 401）/)
 assert.equal(buttonOf(broken.tree).props.disabled, false)
 globalThis.fetch = async () => jsonResponse(200, { ok: true, enabled: false, task: null })
-const retryOf = tree => walk(tree, node => node.props?.['data-auto-continue-quota'] === 'retry')[0]
-await retryOf(broken.tree).props.onClick()
+await buttonOf(broken.tree).props.onClick()
 await settle()
-assert.equal(errorOf(broken.tree), undefined)
-assert.match(textOf(statusOf(broken.tree)), /开启后，将在最近的额度重置时间/)
+assert.equal(buttonOf(broken.tree).props['data-error'], undefined)
+assert.match(buttonOf(broken.tree).props.title, /点击开启/)
 broken.unmount()
-ok('non-JSON state responses show an error; Retry re-reads state and clears it')
+ok('non-JSON state responses show an error; a successful retry clears it')
 
 console.log(`\n${passes} client checks passed`)

@@ -11,21 +11,12 @@ window.__ModuleLoader__.load({
     const LABEL = '自动延续执行'
     const TOOLTIP = '开启后，为当前会话设置一次性自动化任务：在 5 小时、周、月额度窗口中最早到来的重置时间投递检查；仅当上一轮因额度或限流终止时才继续原任务。'
 
-    const rootStyle = {
-      display: 'flex',
-      flexWrap: 'wrap',
-      alignItems: 'center',
-      gap: '8px',
-      padding: '4px 2px 2px',
-      fontSize: '12px',
-      lineHeight: '18px',
-      color: 'var(--dsw-alias-label-secondary)',
-    }
-    const toggleStyle = {
+    const switchStyle = {
       display: 'inline-flex',
       alignItems: 'center',
       gap: '6px',
-      padding: '3px 10px 3px 8px',
+      height: '28px',
+      padding: '0 8px',
       borderRadius: '999px',
       borderWidth: '1px',
       borderStyle: 'solid',
@@ -33,6 +24,7 @@ window.__ModuleLoader__.load({
       lineHeight: '18px',
       fontFamily: 'inherit',
       flexShrink: 0,
+      whiteSpace: 'nowrap',
     }
     const trackStyle = {
       position: 'relative',
@@ -129,19 +121,6 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId])
 
-      // Read once more without flipping the loading state, used by the Retry
-      // control and by the light poll below.
-      const reload = useCallback(async () => {
-        try {
-          const state = await readState(sessionId)
-          setEnabled(state.enabled === true)
-          setTask(state.task ?? null)
-          setError('')
-        } catch (failure) {
-          setError(errorMessage(failure))
-        }
-      }, [sessionId])
-
       // Poll lightly even while disabled: it lets the switch turn itself off
       // after a one-shot task has fired, and lets a stale error clear once the
       // Host is healthy again (for example after a Host-side reload).
@@ -196,76 +175,61 @@ window.__ModuleLoader__.load({
         }
       }, [busy, loading, enabled, sessionId])
 
-      let statusText
-      if (loading) statusText = '读取状态中…'
-      else if (busy) statusText = '正在处理…'
+      // The input's right-hand toolbar is compact, so the full explanation lives
+      // in the native tooltip; the button itself stays a single 28px-high chip.
+      let title
+      if (loading) title = `${LABEL}：读取状态中…`
+      else if (busy) title = `${LABEL}：正在处理…`
+      else if (error) title = `${LABEL}：${error}（点击重试）`
       else if (enabled && task) {
-        statusText = `已开启 · 下次检查 ${formatWhen(task.scheduledAt)}${task.windowLabel ? `（${task.windowLabel}重置后）` : ''}`
-      } else if (enabled) statusText = '已开启'
-      else statusText = '开启后，将在最近的额度重置时间（5 小时 / 周 / 月）检查一次'
+        title = `${LABEL}：已开启，下次检查 ${formatWhen(task.scheduledAt)}${task.windowLabel ? `（${task.windowLabel}重置后）` : ''}。点击关闭。`
+      } else if (enabled) title = `${LABEL}：已开启。点击关闭。`
+      else title = `${TOOLTIP}\n点击开启。`
 
-      return h('div', { style: rootStyle, 'data-auto-continue-quota': 'root' },
-        h('button', {
-          type: 'button',
-          role: 'switch',
-          'aria-checked': enabled,
-          'aria-label': LABEL,
-          'aria-busy': busy || loading,
-          title: TOOLTIP,
-          disabled: busy || loading,
-          onClick: toggle,
-          'data-auto-continue-quota': 'switch',
-          style: {
-            ...toggleStyle,
-            borderColor: enabled ? 'var(--dsw-alias-button-ghost-active-border)' : 'var(--dsw-alias-border-l1)',
-            background: enabled ? 'var(--dsw-alias-button-ghost-active-fill)' : 'var(--dsw-alias-button-tool-bar-fill)',
-            color: enabled ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-label-secondary)',
-            cursor: busy || loading ? 'default' : 'pointer',
-            opacity: busy || loading ? 0.7 : 1,
-          },
+      return h('button', {
+        type: 'button',
+        role: 'switch',
+        'aria-checked': enabled,
+        'aria-label': LABEL,
+        'aria-busy': busy || loading,
+        title,
+        disabled: busy || loading,
+        onClick: toggle,
+        'data-auto-continue-quota': 'switch',
+        'data-error': error ? 'true' : undefined,
+        style: {
+          ...switchStyle,
+          borderColor: error ? 'var(--dsw-alias-state-error-primary)'
+            : enabled ? 'var(--dsw-alias-button-ghost-active-border)' : 'var(--dsw-alias-border-l1)',
+          background: enabled ? 'var(--dsw-alias-button-ghost-active-fill)' : 'var(--dsw-alias-button-tool-bar-fill)',
+          color: error ? 'var(--dsw-alias-state-error-primary)'
+            : enabled ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-label-secondary)',
+          cursor: busy || loading ? 'default' : 'pointer',
+          opacity: busy || loading ? 0.7 : 1,
         },
-        h('span', { 'aria-hidden': true, style: { display: 'inline-flex', alignItems: 'center' } },
-          h('svg', { width: 14, height: 14, viewBox: '0 0 36 36', fill: 'none', 'aria-hidden': true },
-            h('path', { d: 'M18 6.5a11.5 11.5 0 1 1-10.9 8.1', stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round' }),
-            h('path', { d: 'M5.2 10.1l1.5 5.2 5.1-1.7', stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round', strokeLinejoin: 'round' }),
-            h('path', { d: 'M18 11.7v6.7l4.4 2.7', stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round', strokeLinejoin: 'round' }),
-          ),
+      },
+      h('span', { 'aria-hidden': true, style: { display: 'inline-flex', alignItems: 'center' } },
+        h('svg', { width: 14, height: 14, viewBox: '0 0 36 36', fill: 'none', 'aria-hidden': true },
+          h('path', { d: 'M18 6.5a11.5 11.5 0 1 1-10.9 8.1', stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round' }),
+          h('path', { d: 'M5.2 10.1l1.5 5.2 5.1-1.7', stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+          h('path', { d: 'M18 11.7v6.7l4.4 2.7', stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round', strokeLinejoin: 'round' }),
         ),
-        h('span', null, LABEL),
-        h('span', { 'aria-hidden': true, style: { ...trackStyle, background: enabled ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l2)' } },
-          h('span', { style: { ...knobStyle, left: enabled ? '12px' : '2px' } }),
-        ),
-        ),
-        h('span', { 'data-auto-continue-quota': 'status', title: tooltipForStatus(TOOLTIP, statusText) }, statusText),
-        error ? h('span', { role: 'alert', 'data-auto-continue-quota': 'error', style: { color: 'var(--dsw-alias-state-error-primary)' } }, error) : null,
-        error ? h('button', {
-          type: 'button',
-          'data-auto-continue-quota': 'retry',
-          onClick: reload,
-          style: {
-            border: '0',
-            padding: '0',
-            background: 'transparent',
-            color: 'var(--dsw-alias-link)',
-            font: 'inherit',
-            textDecoration: 'underline',
-            cursor: 'pointer',
-          },
-        }, '重试') : null,
+      ),
+      h('span', null, LABEL),
+      h('span', { 'aria-hidden': true, style: { ...trackStyle, background: enabled ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l2)' } },
+        h('span', { style: { ...knobStyle, left: enabled ? '12px' : '2px' } }),
+      ),
+      error ? h('span', { 'aria-hidden': true, style: { fontWeight: 700 } }, '!') : null,
       )
-    }
-
-    function tooltipForStatus(tooltip, status) {
-      return `${tooltip}\n${status}`
     }
 
     return {
       inject: ['slots'],
       apply(ctx) {
-        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-          name: 'conversation.composer.dock',
+        ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+          name: 'conversation.input.right',
           id: 'auto-continue-quota',
-          order: 60,
+          order: 900,
         }, AutoContinueSwitch))
       },
     }
