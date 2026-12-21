@@ -113,19 +113,44 @@ function opencodeGoSettings(ctx) {
 }
 
 /**
- * Compute the earliest upcoming reset among the three OpenCode Go usage
- * windows. Past reset instants are ignored (they describe an older snapshot).
+ * Whether one usage window is currently exhausted or rate limited. Mirrors
+ * the OpenCode Go plugin's own rule: explicit `rate-limited` status or 100%.
  */
-function chooseNearestReset(windows, now = Date.now()) {
-  let best
+function isWindowLimited(window) {
+  if (!window || typeof window !== 'object') return false
+  if (window.status === 'rate-limited') return true
+  return typeof window.percent === 'number' && window.percent >= 100
+}
+
+/**
+ * Pick the quota reset that actually unlocks the account.
+ *
+ * The three OpenCode Go windows are independent allowances: restoring the
+ * 5-hour window does not lift a weekly (or monthly) exhaustion. So when any
+ * window is limited, wait for the latest reset among all limited windows — a
+ * weekly limit waits for the weekly reset even when the 5-hour window resets
+ * sooner. Only when no window is limited yet (the switch was turned on before
+ * a limit hit) does it fall back to the earliest upcoming reset.
+ */
+function chooseResetWindow(windows, now = Date.now()) {
+  const candidates = []
   for (const key of WINDOW_KEYS) {
     const window = windows?.[key]
     if (!window || typeof window !== 'object') continue
     const at = Date.parse(window.resetsAt)
     if (!Number.isFinite(at) || at <= now) continue
-    if (best === undefined || at < best.at) best = { key, at }
+    candidates.push({ key, at, limited: isWindowLimited(window) })
   }
-  return best
+  const limited = candidates.filter(candidate => candidate.limited)
+  if (limited.length > 0) {
+    const latest = limited.reduce((a, b) => (b.at >= a.at ? b : a))
+    return { key: latest.key, at: latest.at }
+  }
+  const earliest = candidates.reduce(
+    (best, candidate) => (best === undefined || candidate.at < best.at ? candidate : best),
+    undefined,
+  )
+  return earliest === undefined ? undefined : { key: earliest.key, at: earliest.at }
 }
 
 /** Whether a turn failure is quota-shaped (quota, account quota, or rate limit). */
@@ -385,19 +410,19 @@ export function apply(ctx, options = {}) {
     const existing = await ownActiveTasks(sessionId)
     if (existing.length > 0) return clientState(sessionId)
     const windows = await readQuota()
-    const nearest = chooseNearestReset(windows, Date.now())
-    if (nearest === undefined) {
+    const target = chooseResetWindow(windows, Date.now())
+    if (target === undefined) {
       throw new Error('没有读到未来的额度重置时间。请确认 OpenCode Go 额度数据可用后再试。')
     }
     // Give the Host timer a small margin past the reported reset instant.
-    const when = Math.max(nearest.at + 2000, Date.now() + 2000)
+    const when = Math.max(target.at + 2000, Date.now() + 2000)
     await service.create({
       title: TASK_TITLE,
-      prompt: buildPrompt(nearest.key),
+      prompt: buildPrompt(target.key),
       timing: { kind: 'at', at: new Date(when).toISOString() },
       target: { kind: 'session', sessionId },
     })
-    logger.info?.(`[auto-continue-quota] scheduled session ${sessionId} at ${new Date(when).toISOString()} (${nearest.key})`)
+    logger.info?.(`[auto-continue-quota] scheduled session ${sessionId} at ${new Date(when).toISOString()} (${target.key})`)
     return clientState(sessionId)
   }
 
@@ -551,7 +576,8 @@ export function apply(ctx, options = {}) {
 export const __internals = {
   MARKER,
   WINDOW_LABELS,
-  chooseNearestReset,
+  chooseResetWindow,
+  isWindowLimited,
   isQuotaFailure,
   failureCode,
   lastTurnEnd,

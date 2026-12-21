@@ -19,22 +19,38 @@ async function checkAsync(name, callback) {
 // Pure logic
 // ---------------------------------------------------------------------------
 const now = Date.parse('2026-12-18T12:00:00.000Z')
-check('chooseNearestReset picks the earliest future window', () => {
+check('chooseResetWindow falls back to the earliest future window when nothing is limited', () => {
   const windows = {
-    rolling: { resetsAt: new Date(now + 2 * HOUR).toISOString() },
-    weekly: { resetsAt: new Date(now + 1 * HOUR).toISOString() },
-    monthly: { resetsAt: new Date(now + 100 * HOUR).toISOString() },
+    rolling: { status: 'ok', percent: 87, resetsAt: new Date(now + 2 * HOUR).toISOString() },
+    weekly: { status: 'ok', percent: 36, resetsAt: new Date(now + 1 * HOUR).toISOString() },
+    monthly: { status: 'ok', percent: 27, resetsAt: new Date(now + 100 * HOUR).toISOString() },
   }
-  assert.deepEqual(__internals.chooseNearestReset(windows, now), { key: 'weekly', at: now + HOUR })
+  assert.deepEqual(__internals.chooseResetWindow(windows, now), { key: 'weekly', at: now + HOUR })
 })
-check('chooseNearestReset ignores past and missing windows', () => {
+check('chooseResetWindow waits for an exhausted weekly window, not an earlier 5-hour reset', () => {
   const windows = {
-    rolling: { resetsAt: new Date(now - 1).toISOString() },
-    weekly: { resetsAt: 'not a date' },
-    monthly: { resetsAt: new Date(now + 1000).toISOString() },
+    rolling: { status: 'ok', percent: 20, resetsAt: new Date(now + 2 * HOUR).toISOString() },
+    weekly: { status: 'rate-limited', percent: 100, resetsAt: new Date(now + 50 * HOUR).toISOString() },
+    monthly: { status: 'ok', percent: 30, resetsAt: new Date(now + 400 * HOUR).toISOString() },
   }
-  assert.deepEqual(__internals.chooseNearestReset(windows, now), { key: 'monthly', at: now + 1000 })
-  assert.equal(__internals.chooseNearestReset({}, now), undefined)
+  assert.deepEqual(__internals.chooseResetWindow(windows, now), { key: 'weekly', at: now + 50 * HOUR })
+})
+check('chooseResetWindow uses the latest reset when several windows are exhausted', () => {
+  const windows = {
+    rolling: { status: 'rate-limited', percent: 100, resetsAt: new Date(now + HOUR).toISOString() },
+    weekly: { status: 'rate-limited', percent: 100, resetsAt: new Date(now + 30 * HOUR).toISOString() },
+    monthly: { status: 'ok', percent: 50, resetsAt: new Date(now + 300 * HOUR).toISOString() },
+  }
+  assert.deepEqual(__internals.chooseResetWindow(windows, now), { key: 'weekly', at: now + 30 * HOUR })
+})
+check('chooseResetWindow treats 100% as exhausted and ignores past/missing windows', () => {
+  const windows = {
+    rolling: { status: 'ok', percent: 100, resetsAt: new Date(now + 4 * HOUR).toISOString() },
+    weekly: { status: 'ok', percent: 50, resetsAt: 'not a date' },
+    monthly: { status: 'rate-limited', percent: 100, resetsAt: new Date(now - 1).toISOString() },
+  }
+  assert.deepEqual(__internals.chooseResetWindow(windows, now), { key: 'rolling', at: now + 4 * HOUR })
+  assert.equal(__internals.chooseResetWindow({}, now), undefined)
 })
 check('isQuotaFailure recognises quota-shaped failures only', () => {
   assert.equal(__internals.isQuotaFailure({ code: 'QUOTA' }), true)
@@ -307,6 +323,21 @@ const harness = makeFakeCtx(usage)
   const after = await harness.state('session-alpha')
   assert.equal(after.body.enabled, false)
   console.log('ok - disabling deletes the active schedule')
+  passes += 1
+
+  // --- an exhausted weekly window overrides an earlier 5-hour reset ---------
+  usage.weekly.status = 'rate-limited'
+  usage.weekly.percent = 100
+  usage.weekly.resetsAt = new Date(t0 + 50 * HOUR).toISOString()
+  const weekly = await harness.toggle('session-alpha', true)
+  assert.equal(weekly.status, 200)
+  assert.equal(weekly.body.task.window, 'weekly')
+  assert.equal(weekly.body.task.windowLabel, '周限额')
+  assert.equal(Date.parse(weekly.body.task.scheduledAt), t0 + 50 * HOUR + 2000)
+  assert.equal(harness.createdRequests.at(-1).prompt.includes('window=weekly'), true)
+  const offWeekly = await harness.toggle('session-alpha', false)
+  assert.equal(offWeekly.body.enabled, false)
+  console.log('ok - enabling hit a weekly limit now schedules the weekly reset, not the 5-hour one')
   passes += 1
 }
 
