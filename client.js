@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
     const STATE_URL = '/api/auto-continue-quota/state'
     const TOGGLE_URL = '/api/auto-continue-quota/toggle'
     const LABEL = '自动延续执行'
-    const TOOLTIP = '开启后，为当前会话设置一次性自动化任务：在 5 小时、周、月额度窗口中最早到来的重置时间投递检查；仅当上一轮因额度或限流终止时才继续原任务。'
+    const TOOLTIP = '开启后，为当前会话设置一次性自动化任务：等待受限的 5 小时、周、月额度窗口重置（多个受限时等最晚的重置），然后投递检查；仅当上一轮因额度或限流终止时才继续原任务。开启后按钮会显示多久后自动继续。'
 
     const switchStyle = {
       display: 'inline-flex',
@@ -92,12 +92,32 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function formatRemaining(ms) {
+      if (!Number.isFinite(ms)) return ''
+      if (ms <= 0) return '即将自动继续'
+      const total = Math.ceil(ms / 1000)
+      const days = Math.floor(total / 86400)
+      const hours = Math.floor((total % 86400) / 3600)
+      const minutes = Math.floor((total % 3600) / 60)
+      const seconds = total % 60
+      if (days > 0) {
+        const parts = [`${days}天`]
+        if (hours > 0) parts.push(`${hours}时`)
+        if (minutes > 0) parts.push(`${minutes}分`)
+        return `${parts.join('')}后自动继续`
+      }
+      if (hours > 0) return `${hours}时${minutes}分${seconds}秒后自动继续`
+      if (minutes > 0) return `${minutes}分${seconds}秒后自动继续`
+      return `${seconds}秒后自动继续`
+    }
+
     function AutoContinueSwitch({ sessionId }) {
       const [enabled, setEnabled] = useState(false)
       const [task, setTask] = useState(null)
       const [loading, setLoading] = useState(true)
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
+      const [now, setNow] = useState(() => Date.now())
 
       // Initial read and re-read on session switch.
       useEffect(() => {
@@ -109,6 +129,7 @@ window.__ModuleLoader__.load({
           if (cancelled) return
           setEnabled(state.enabled === true)
           setTask(state.task ?? null)
+          setNow(Date.now())
           setLoading(false)
         }, failure => {
           if (cancelled || failure?.name === 'AbortError') return
@@ -133,6 +154,7 @@ window.__ModuleLoader__.load({
             if (cancelled) return
             setEnabled(state.enabled === true)
             setTask(state.task ?? null)
+            setNow(Date.now())
             setError('')
           }, () => {
             // A transient poll failure does not replace the current state.
@@ -153,6 +175,15 @@ window.__ModuleLoader__.load({
         }
       }, [enabled, sessionId, loading, busy])
 
+      // A one-second clock only while a task is armed drives the visible
+      // "X 后自动继续" countdown on the switch.
+      const targetIso = task?.scheduledAt
+      useEffect(() => {
+        if (!enabled || !task) return undefined
+        const timer = setInterval(() => setNow(Date.now()), 1000)
+        return () => clearInterval(timer)
+      }, [enabled, targetIso])
+
       const toggle = useCallback(async () => {
         if (busy || loading) return
         setBusy(true)
@@ -168,6 +199,7 @@ window.__ModuleLoader__.load({
           const state = await parseResponse(response)
           setEnabled(state.enabled === true)
           setTask(state.task ?? null)
+          setNow(Date.now())
         } catch (failure) {
           setError(errorMessage(failure))
         } finally {
@@ -175,14 +207,17 @@ window.__ModuleLoader__.load({
         }
       }, [busy, loading, enabled, sessionId])
 
-      // The input's right-hand toolbar is compact, so the full explanation lives
-      // in the native tooltip; the button itself stays a single 28px-high chip.
+      // Enabled switches carry a compact live countdown next to their name;
+      // the tooltip keeps the absolute check time and window explanation.
+      const countdown = enabled && task && !loading
+        ? formatRemaining(Date.parse(task.scheduledAt) - now)
+        : ''
       let title
       if (loading) title = `${LABEL}：读取状态中…`
       else if (busy) title = `${LABEL}：正在处理…`
       else if (error) title = `${LABEL}：${error}（点击重试）`
       else if (enabled && task) {
-        title = `${LABEL}：已开启，下次检查 ${formatWhen(task.scheduledAt)}${task.windowLabel ? `（${task.windowLabel}重置后）` : ''}。点击关闭。`
+        title = `${LABEL}：已开启，${countdown || '等待计划时间'}。下次检查 ${formatWhen(task.scheduledAt)}${task.windowLabel ? `（${task.windowLabel}重置后）` : ''}。点击关闭。`
       } else if (enabled) title = `${LABEL}：已开启。点击关闭。`
       else title = `${TOOLTIP}\n点击开启。`
 
@@ -190,7 +225,7 @@ window.__ModuleLoader__.load({
         type: 'button',
         role: 'switch',
         'aria-checked': enabled,
-        'aria-label': LABEL,
+        'aria-label': countdown ? `${LABEL}，${countdown}` : LABEL,
         'aria-busy': busy || loading,
         title,
         disabled: busy || loading,
@@ -216,6 +251,7 @@ window.__ModuleLoader__.load({
         ),
       ),
       h('span', null, LABEL),
+      countdown ? h('span', { 'data-auto-continue-quota': 'countdown', style: { fontSize: '11px', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } }, `· ${countdown}`) : null,
       h('span', { 'aria-hidden': true, style: { ...trackStyle, background: enabled ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l2)' } },
         h('span', { style: { ...knobStyle, left: enabled ? '12px' : '2px' } }),
       ),

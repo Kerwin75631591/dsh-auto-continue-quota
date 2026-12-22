@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Auto-continue after quota reset",
-    "description": "Adds an Auto-continue execution switch to the composer toolbar. It reads the five-hour, weekly and monthly OpenCode Go quota windows and schedules one check for the current session at the latest reset among those that are currently limited (a weekly limit waits for the weekly reset, not an earlier five-hour one), then continues the original task only when the previous turn ended because of a quota or rate-limit failure. Requires DSH 0.3.x and the dsh-opencode-go plugin with a configured account."
+    "description": "Adds an Auto-continue execution switch to the composer toolbar. It reads the five-hour, weekly and monthly OpenCode Go quota windows and schedules one check for the current session at the latest reset among those that are currently limited (a weekly limit waits for the weekly reset, not an earlier five-hour one), then continues the original task only when the previous turn ended because of a quota or rate-limit failure. While enabled, the switch shows a live one-second countdown such as “2时13分45秒后自动继续”. Requires DSH 0.3.x and the dsh-opencode-go plugin with a configured account."
   }
 }

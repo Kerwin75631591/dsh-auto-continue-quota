@@ -202,7 +202,7 @@ globalThis.fetch = async (url, init = {}) => {
       ? {
           id: 'schedule-ui-test',
           title: '自动延续执行',
-          scheduledAt: '2026-12-19T20:45:59.000Z',
+          scheduledAt: new Date(Date.now() + (2 * 3600 + 13 * 60 + 45) * 1000).toISOString(),
           window: 'rolling',
           windowLabel: '5 小时窗口',
         }
@@ -221,6 +221,7 @@ const settle = async () => {
 let passes = 0
 function ok(name) { passes += 1; console.log(`ok ${passes} - ${name}`) }
 const buttonOf = tree => walk(tree, node => node.type === 'button')[0]
+const countdownOf = tree => walk(tree, node => node.props?.['data-auto-continue-quota'] === 'countdown')[0]
 
 const app = runtime.mount(registered.component, { sessionId: 'session-ui-test' })
 await settle()
@@ -233,6 +234,7 @@ assert.equal(buttonOf(app.tree).props.disabled, false)
 assert.match(textOf(buttonOf(app.tree)), /自动延续执行/)
 assert.match(buttonOf(app.tree).props.title, /点击开启/)
 assert.equal(buttonOf(app.tree).props['data-error'], undefined)
+assert.equal(countdownOf(app.tree), undefined)
 ok('mount reads state and renders the requested switch label')
 
 await buttonOf(app.tree).props.onClick()
@@ -243,10 +245,20 @@ assert.equal(fetchCalls[1].init.method, 'POST')
 assert.equal(fetchCalls[1].init.headers['Content-Type'], 'application/json')
 assert.deepEqual(JSON.parse(fetchCalls[1].init.body), { sessionId: 'session-ui-test', enabled: true })
 assert.equal(buttonOf(app.tree).props['aria-checked'], true)
-assert.match(buttonOf(app.tree).props.title, /已开启，下次检查/)
+assert.match(buttonOf(app.tree).props.title, /已开启，\d+时\d+分\d+秒后自动继续。下次检查/)
 assert.match(buttonOf(app.tree).props.title, /5 小时窗口重置后/)
+assert.match(textOf(countdownOf(app.tree)), /· \d+时\d+分\d+秒后自动继续/)
+assert.match(buttonOf(app.tree).props['aria-label'], /自动延续执行，\d+时\d+分\d+秒后自动继续/)
 assert.equal(buttonOf(app.tree).props.disabled, false)
-ok('clicking on posts the session toggle and shows the scheduled check time')
+ok('clicking on posts the session toggle and shows a live "how long until continue" countdown')
+
+const firstCountdown = textOf(countdownOf(app.tree))
+await new Promise(resolve => setTimeout(resolve, 1150))
+await settle()
+const secondCountdown = textOf(countdownOf(app.tree))
+assert.notEqual(secondCountdown, firstCountdown, 'countdown ticks every second while enabled')
+assert.match(secondCountdown, /后自动继续/)
+ok('the countdown ticks down while the switch is on')
 
 await buttonOf(app.tree).props.onClick()
 await settle()
@@ -254,6 +266,7 @@ assert.equal(fetchCalls.length, 3)
 assert.deepEqual(JSON.parse(fetchCalls[2].init.body), { sessionId: 'session-ui-test', enabled: false })
 assert.equal(buttonOf(app.tree).props['aria-checked'], false)
 assert.match(buttonOf(app.tree).props.title, /点击开启/)
+assert.equal(countdownOf(app.tree), undefined)
 ok('clicking again turns the switch off and removes the task')
 
 failNextToggle = { status: 500, message: '模拟失败：额度接口不可用' }
