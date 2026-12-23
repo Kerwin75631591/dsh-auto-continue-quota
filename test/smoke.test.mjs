@@ -52,6 +52,30 @@ check('chooseResetWindow treats 100% as exhausted and ignores past/missing windo
   assert.deepEqual(__internals.chooseResetWindow(windows, now), { key: 'rolling', at: now + 4 * HOUR })
   assert.equal(__internals.chooseResetWindow({}, now), undefined)
 })
+check('a just-expired limited 5-hour window is ready now, never a distant monthly reset', () => {
+  const windows = {
+    rolling: { status: 'rate-limited', percent: 100, resetsAt: new Date(now - 30_000).toISOString() },
+    weekly: { status: 'ok', percent: 29, resetsAt: new Date(now + 4 * 24 * HOUR).toISOString() },
+    monthly: { status: 'ok', percent: 73, resetsAt: new Date(now + 39 * HOUR).toISOString() },
+  }
+  assert.deepEqual(__internals.chooseResetWindow(windows, now), { key: 'rolling', at: now })
+})
+check('a non-limited snapshot mid-rollover checks now instead of jumping to monthly', () => {
+  const windows = {
+    rolling: { status: 'ok', percent: 0, resetsAt: new Date(now - 1000).toISOString() },
+    weekly: { status: 'ok', percent: 29, resetsAt: new Date(now + 4 * 24 * HOUR).toISOString() },
+    monthly: { status: 'ok', percent: 73, resetsAt: new Date(now + 39 * HOUR).toISOString() },
+  }
+  assert.deepEqual(__internals.chooseResetWindow(windows, now), { key: 'rolling', at: now })
+})
+check('chooseResetWindow refuses a limited window whose reset time is unknown', () => {
+  const windows = {
+    rolling: { status: 'rate-limited', percent: 100, resetsAt: 'not a date' },
+    weekly: { status: 'ok', percent: 29, resetsAt: new Date(now + 4 * 24 * HOUR).toISOString() },
+    monthly: { status: 'ok', percent: 73, resetsAt: new Date(now + 39 * HOUR).toISOString() },
+  }
+  assert.equal(__internals.chooseResetWindow(windows, now), undefined)
+})
 check('isQuotaFailure recognises quota-shaped failures only', () => {
   assert.equal(__internals.isQuotaFailure({ code: 'QUOTA' }), true)
   assert.equal(__internals.isQuotaFailure({ code: 'ACCOUNT_QUOTA' }), true)
@@ -338,6 +362,29 @@ const harness = makeFakeCtx(usage)
   const offWeekly = await harness.toggle('session-alpha', false)
   assert.equal(offWeekly.body.enabled, false)
   console.log('ok - enabling hit a weekly limit now schedules the weekly reset, not the 5-hour one')
+  passes += 1
+
+  // --- right after the 5-hour reset: stale past window must not jump to monthly
+  const beforeBoundary = Date.now()
+  usage.rolling.status = 'rate-limited'
+  usage.rolling.percent = 100
+  usage.rolling.resetsAt = new Date(beforeBoundary - 30_000).toISOString()
+  usage.weekly.status = 'ok'
+  usage.weekly.percent = 29
+  usage.weekly.resetsAt = new Date(beforeBoundary + 4 * 24 * HOUR).toISOString()
+  usage.monthly.status = 'ok'
+  usage.monthly.percent = 73
+  usage.monthly.resetsAt = new Date(beforeBoundary + 39 * HOUR).toISOString()
+  const boundary = await harness.toggle('session-alpha', true)
+  assert.equal(boundary.status, 200, JSON.stringify(boundary.body))
+  assert.equal(boundary.body.task.window, 'rolling', 'does not wait for the monthly reset')
+  const boundaryAt = Date.parse(boundary.body.task.scheduledAt)
+  assert.ok(boundaryAt >= beforeBoundary + 1000, 'scheduled essentially now, not days away')
+  assert.ok(boundaryAt <= beforeBoundary + 4000, 'small timer margin only')
+  assert.equal(harness.createdRequests.at(-1).prompt.includes('window=rolling'), true)
+  const offBoundary = await harness.toggle('session-alpha', false)
+  assert.equal(offBoundary.body.enabled, false)
+  console.log('ok - a just-expired 5-hour snapshot schedules an immediate check, not the monthly reset')
   passes += 1
 }
 

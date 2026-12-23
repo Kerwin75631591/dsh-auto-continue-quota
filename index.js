@@ -131,6 +131,15 @@ function isWindowLimited(window) {
  * weekly limit waits for the weekly reset even when the 5-hour window resets
  * sooner. Only when no window is limited yet (the switch was turned on before
  * a limit hit) does it fall back to the earliest upcoming reset.
+ *
+ * Boundary guard: right after a window resets, the usage endpoint can still
+ * briefly report that window's old (now-past) reset time. Dropping past
+ * candidates first used to skip the 5-hour window and fall back to the monthly
+ * reset — hours-to-days away. A limited window whose reset time has already
+ * been reached is treated as "just unlocked" (`at = now`) instead, so the
+ * short immediate check decides whether the previous turn was quota-terminated.
+ * Likewise a non-limited snapshot with any past/missing reset time is treated
+ * as mid-rollover and never jumps to a later window.
  */
 function chooseResetWindow(windows, now = Date.now()) {
   const candidates = []
@@ -138,15 +147,48 @@ function chooseResetWindow(windows, now = Date.now()) {
     const window = windows?.[key]
     if (!window || typeof window !== 'object') continue
     const at = Date.parse(window.resetsAt)
-    if (!Number.isFinite(at) || at <= now) continue
-    candidates.push({ key, at, limited: isWindowLimited(window) })
+    candidates.push({
+      key,
+      at: Number.isFinite(at) ? at : NaN,
+      limited: isWindowLimited(window),
+    })
   }
+  const latestOf = list => list.reduce((a, b) => (b.at >= a.at ? b : a))
   const limited = candidates.filter(candidate => candidate.limited)
   if (limited.length > 0) {
-    const latest = limited.reduce((a, b) => (b.at >= a.at ? b : a))
-    return { key: latest.key, at: latest.at }
+    const futureLimited = limited.filter(candidate => Number.isFinite(candidate.at) && candidate.at > now)
+    if (futureLimited.length > 0) {
+      const latest = latestOf(futureLimited)
+      return { key: latest.key, at: latest.at }
+    }
+    const timedLimited = limited.filter(candidate => Number.isFinite(candidate.at))
+    if (timedLimited.length === limited.length) {
+      // Every limited window's reset instant has already been reached. That
+      // means the limit has just lifted (or the snapshot is still old from
+      // the boundary): check immediately instead of waiting for another window.
+      const latest = latestOf(timedLimited)
+      return { key: latest.key, at: now }
+    }
+    // At least one limited window has no valid reset time and none has a
+    // future reset: we cannot know when it unlocks; do not schedule blind.
+    return undefined
   }
-  const earliest = candidates.reduce(
+  const future = candidates.filter(candidate => Number.isFinite(candidate.at) && candidate.at > now)
+  const pastOrMissing = candidates.filter(candidate => !Number.isFinite(candidate.at) || candidate.at <= now)
+  if (pastOrMissing.length > 0) {
+    const past = pastOrMissing.find(candidate => Number.isFinite(candidate.at))
+    if (past !== undefined) {
+      // A window's reset time is already in the past but the snapshot still
+      // marks no window limited. Mid-rollover: run the immediate check rather
+      // than jumping to a farther window (e.g. monthly when 5h just reset).
+      return { key: past.key, at: now }
+    }
+    // Only reset times are missing/invalid: fall back to an upcoming one if
+    // any; otherwise there is no usable reset time.
+    if (future.length > 0) return { key: future[0].key, at: future[0].at }
+    return undefined
+  }
+  const earliest = future.reduce(
     (best, candidate) => (best === undefined || candidate.at < best.at ? candidate : best),
     undefined,
   )

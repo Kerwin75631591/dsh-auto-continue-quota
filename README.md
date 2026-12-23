@@ -8,6 +8,7 @@ DeepSeek Harness（DSH）会话界面插件。它在输入框右下角的工具�
 
 1. 打开开关 → 插件通过 Host 凭据服务复用在 `dsh-opencode-go` 里配置的 OpenCode Go 账号，请求额度接口 `GET {baseURL}/usage`。
 2. 看 `rolling`（5 小时）、`weekly`、`monthly` 三个窗口是否受限：`status === 'rate-limited'` 或 `percent >= 100` 的窗口算受限。**有受限窗口时，取这些受限窗口中 `resetsAt` 的最大值**（几个窗口同时受限时必须等最晚那个恢复；例如周限额受限时等周限额重置，不是 5 小时的）。没有受限窗口时，才取三个窗口中 `resetsAt` 大于当前时间的最小值。然后创建一条只投递一次的 Schedule 任务（标题「自动延续执行」），目标就是当前会话。
+   - **重置瞬间的边界保护**：如果受限窗口的 `resetsAt` 已经到达（`<= 现在`，例如 5 小时窗口刚重置但额度接口还没刷新），不再把该窗口丢掉后误选更远的月限额，而是把它视为「刚解锁」并安排约 2 秒后的立即检查（倒计时显示「即将自动继续」）；若没有任何受限窗口，但快照里某个窗口的重置时间已经是过去/无效，也不会跳远去等月限额。受限窗口缺少有效重置时间时拒绝创建任务，交给你稍后重试。
 3. 预定时间到达时，Schedule 服务把提醒排进本会话的收件箱。在 `agent/pre-step` 瀑布里，插件查看会话最后一个已关闭轮次的 `turn/end`：
    - `reason.kind === 'error'` 且错误代码属于额度 / 限流类（`QUOTA`、`ACCOUNT_QUOTA`、`RATE_LIMIT`，或代码里含 `QUOTA` / `RATE_LIMIT` / `USAGE_LIMIT`，或 HTTP 状态 429）→ 把提醒改写成明确的「从已有进度继续，不要重做」消息，模型继续原任务。
    - 其他任何结局（正常完成、用户取消、max-tokens、其他类型的错误）→ 把这条提醒从这一步的输入中移除；如果该轮没有其他用户消息，DSH 直接把它收尾为已完成，**不调用模型**。
@@ -59,6 +60,7 @@ DeepSeek Harness（DSH）会话界面插件。它在输入框右下角的工具�
 - 多账号的 `dsh-opencode-go` 配置里，插件使用第一个启用且能解析到凭据的账号的额度窗口。多账号的会话可能绑定在别的账号上；单账号不受影响。可以用插件配置项 `apiKeyEnv` 显式指定凭据引用（在宿主 `cordis.patch.yml` 的 `auto-continue-quota` 行）。
 - 额度接口经 `fetch` 直连配置的 `baseURL`，不额外处理 OpenCode Go 插件自己的代理设置。
 - 共有 5 小时、周、月三个窗口，它们是独立额度：插件读取额度快照，若当前有限制窗口（`rate-limited` 或 100%）就等这些窗口里**最晚**的重置；只在没有受限窗口时取最近一次未来重置。
+- 插件不自行统计用量：是否受限完全按点击开关时 OpenCode Go `/usage` 返回的 `status` 与 `percent` 判断。如果上游把某个窗口标成 `rate-limited` 或 `percent >= 100`，插件会按该窗口处理，即使你认为没有触发该额度。
 
 ## 卸载与回滚
 
@@ -81,12 +83,12 @@ DeepSeek Harness（DSH）会话界面插件。它在输入框右下角的工具�
 ```sh
 npm test
 # 或分别运行
-node test/smoke.test.mjs   # 14 项：Host 逻辑与路由处理器
-node test/client.test.mjs  # 7 项：输入框开关组件状态机
+node test/smoke.test.mjs   # 21 项：Host 逻辑与路由处理器
+node test/client.test.mjs  # 8 项：输入框开关组件状态机
 ```
 
 - `test/smoke.test.mjs` 用模拟的 Host 上下文跑通额度读取、Schedule 创建/幂等/删除、HTTP 处理器、`agent/pre-step` 的保留/丢弃/改写，并专门使用 DSH 0.3 真实的 `Session.readEvents()` 形态（不再假设存在 `session.events`）。
-- `test/client.test.mjs` 用轻量 hooks 渲染器加载真实 `client.js`，验证：挂载后请求 `state`、点击开启发 `toggle` 并显示下次检查时间、再点关闭、失败保持原状态并显示错误、重试清除错误、非 JSON 响应提示、卸载清理监听。
+- `test/client.test.mjs` 用轻量 hooks 渲染器加载真实 `client.js`，验证：挂载后请求 `state`、点击开启发 `toggle` 并显示倒计时且每秒递减、再点关闭、失败保持原状态并暴露错误、重试清除错误、非 JSON 响应提示、卸载清理监听。
 - DSH 0.3.x 的 `settings.describe({ redactSecrets: true })` 是本插件读取 `opencode-go` 账号列表的方式；`config.resolveConfigByPackage()` 在 Desktop 组合里不可用，仅保留为兼容回退。
 
 ## License
